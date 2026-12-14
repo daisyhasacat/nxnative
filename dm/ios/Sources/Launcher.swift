@@ -9,6 +9,9 @@ import os
 
 private func info(_ key: String) -> Any? { Bundle.main.object(forInfoDictionaryKey: key) }
 
+/// "iPad" or "iPhone", for the cloud-save dialogs
+private var deviceWord: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+
 
 /// Cloud saves: an iCloud Drive folder shared with the Mac app (chosen in its settings window's
 /// Cloud saves too). The host brings the save in from there when the game starts and
@@ -16,11 +19,29 @@ private func info(_ key: String) -> Any? { Bundle.main.object(forInfoDictionaryK
 private struct CloudSavesSection: View {
     let checking: Bool
     let folder: String
+    let savespace: String   // "<account> on <server>" while SaveSpace is on (CloudSaves.m), else empty
     let note: String
     let choose: () -> Void
     let clear: () -> Void
 
     var body: some View {
+        if !savespace.isEmpty {
+            // SaveSpace replaces the folder pick while this device is logged in to it
+            Section {
+                HStack {
+                    Text("Cloud saves")
+                    Spacer()
+                    Text("SaveSpace").foregroundStyle(.secondary)
+                }
+            } footer: {
+                Text("Synced with SaveSpace as \(savespace). The save comes in when you press Play and goes out after each save. If this \(deviceWord)'s save and the cloud's both changed, you choose which one to overwrite; the overwritten one is kept in save-backups.")
+            }
+        } else {
+            folderSection
+        }
+    }
+
+    private var folderSection: some View {
         Section {
             HStack {
                 Text("Cloud saves")
@@ -53,6 +74,8 @@ private struct LauncherView: View {
     @State private var pickingCloudFolder = false
     @State private var cloudFolder = ""
     @State private var cloudNote = ""
+    @State private var savespace = ""          // dm_savespace_account(): SaveSpace is on
+    @State private var savespaceError: String?  // its sync before Play failed: play without it, try again, or cancel
 
     var body: some View {
         GeometryReader { geometry in
@@ -89,22 +112,34 @@ private struct LauncherView: View {
                 cloudNote = "That folder could not be opened — try a different one."
             }
         }
-        .confirmationDialog(SaveSyncReport.chooseTitle, isPresented: isAsking(.choose), titleVisibility: .visible, presenting: report) { r in
-            Button(r.localLabel(here: "iPhone")) { go(r.localChoice) }
-            Button(r.cloudLabel) { go(r.cloudChoice) }
+        // Both changed since they were last the same: the player overwrites one with the other (the overwritten one is kept in save-backups, save_sync.h)
+        .confirmationDialog("This \(deviceWord)'s save and the cloud's both changed", isPresented: isAsking(.choose), titleVisibility: .visible, presenting: report) { r in
+            Button("Overwrite the Cloud's Save with This \(deviceWord)'s", role: .destructive) { go(r.localChoice) }
+            Button("Overwrite This \(deviceWord)'s Save with the Cloud's", role: .destructive) { go(r.cloudChoice) }
             Button("Cancel", role: .cancel) {}
-        } message: { r in Text(r.chooseMessage(here: "iPhone")) }
+        } message: { r in
+            Text("\(r.localLabel(here: deviceWord))\n\(r.cloudLabel(place: savespace.isEmpty ? "in iCloud" : "on SaveSpace"))\n\n"
+                 + "The newer one is not always the one with more progress: a new game saved a minute later is newer. The overwritten save is kept in the save's backups folder.")
+        }
         .confirmationDialog(SaveSyncReport.unreadableTitle, isPresented: isAsking(.unreadable), titleVisibility: .visible, presenting: report) { r in
-            Button("Play This iPhone's Save") { go("offline") }   // the mount does not wait for the cloud again
+            Button("Play This \(deviceWord)'s Save") { go("offline") }   // the mount does not wait for the cloud again
             Button("Try Again") { DispatchQueue.main.async { start() } }
             Button("Cancel", role: .cancel) {}
-        } message: { r in Text(r.unreadableMessage(here: "iPhone")) }
+        } message: { r in Text(r.unreadableMessage(here: deviceWord)) }
         .confirmationDialog(SaveSyncReport.missingTitle, isPresented: isAsking(.missing), titleVisibility: .visible, presenting: report) { r in
             Button("Try Again") { DispatchQueue.main.async { start() } }
-            Button("Play Without Sending") { go("offline") }   // this iPhone's save, not sent: the next start compares again
-            Button(r.sendLabel(here: "iPhone"), role: .destructive) { go(r.localChoice) }   // local:none
+            Button("Play Without Sending") { go("offline") }   // this device's save, not sent: the next start compares again
+            Button(r.sendLabel(here: deviceWord), role: .destructive) { go(r.localChoice) }   // local:none
             Button("Cancel", role: .cancel) {}
-        } message: { r in Text(r.missingMessage(here: "iPhone")) }
+        } message: { r in Text(r.missingMessage(here: deviceWord)) }
+        .confirmationDialog("SaveSpace didn't sync", isPresented: Binding(get: { savespaceError != nil }, set: { if !$0 { savespaceError = nil } }),
+                            titleVisibility: .visible, presenting: savespaceError) { _ in
+            Button("Play This \(deviceWord)'s Save") { savespaceError = nil; go("offline") }   // not sent until a later start compares it with the cloud's
+            Button("Try Again") { savespaceError = nil; DispatchQueue.main.async { start() } }
+            Button("Cancel", role: .cancel) { savespaceError = nil }
+        } message: { e in
+            Text(e + " If you play this \(deviceWord)'s save now, it is not sent to SaveSpace until a later start has compared it with the cloud's.")
+        }
         .task {
             while !Task.isCancelled {
                 memory = os_proc_available_memory()
@@ -120,6 +155,7 @@ private struct LauncherView: View {
     }
 
     private func refreshCloudSaves() {
+        savespace = dm_savespace_account() ?? ""
         var stale: ObjCBool = false
         cloudFolder = dm_cloud_saves_path(&stale) ?? ""
         if stale.boolValue && cloudFolder.isEmpty {
@@ -162,6 +198,7 @@ private struct LauncherView: View {
             CloudSavesSection(
                 checking: checking,
                 folder: cloudFolder,
+                savespace: savespace,
                 note: cloudNote,
                 choose: { pickingCloudFolder = true },
                 clear: { dm_clear_cloud_saves(); refreshCloudSaves(); cloudNote = "" }
@@ -204,7 +241,17 @@ private struct LauncherView: View {
         guard let folder, SaveSyncReport.syncEnabled(folder) else { go(nil); return }
         check += 1; checking = true; asking = nil
         let mine = check
+        let viaSaveSpace = !savespace.isEmpty
         DispatchQueue.global(qos: .userInitiated).async {
+            // SaveSpace: the server's file comes into the folder first, so the comparison sees the cloud's save as it is now
+            if viaSaveSpace, let failure = dm_savespace_sync() {
+                DispatchQueue.main.async {
+                    guard checking, check == mine else { return }
+                    checking = false
+                    savespaceError = failure
+                }
+                return
+            }
             let r = Self.compare(folder: folder)
             DispatchQueue.main.async {
                 guard checking, check == mine else { return }   // the player played without it

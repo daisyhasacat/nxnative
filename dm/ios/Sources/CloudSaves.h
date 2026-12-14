@@ -22,5 +22,26 @@ void dm_clear_cloud_saves(void);
 
 /// Puts the picked folder into DM_SAVE_SYNC before the game starts (front_ios.m, at Play), its
 /// security scope held for the session. A DM_SAVE_SYNC from an env file or the launch environment
-/// wins. Turning cloud saves off in the launcher clears the one this set.
+/// wins. Turning cloud saves off in the launcher clears the one this set. With SaveSpace on (below)
+/// it is SaveSpace's folder instead, and SaveSpace syncs it in the background from then on.
 void dm_cloud_saves_env(void);
+
+// SaveSpace, a save server the player runs on their own Mac, in place of iCloud Drive. Built in when build_ipa.sh ran with SAVESPACE_ROOT; on when this device is
+// logged in to it (SaveSpace's config in Library/Application Support/SaveSpace: its setup script on
+// the Mac copies a device login there). The cloud-saves folder is then one in the app's container
+// that SaveSpace keeps in step with the server, holding <title ID>/save.dmsync as an iCloud folder
+// would; the host's save sync (dm/host/save_sync.h) compares and replaces saves as it always does.
+
+/// "<account> on <server>" while SaveSpace is on, else nil.
+NSString *dm_savespace_account(void);
+
+/// Brings the server's save file in and sends this device's out, now. Blocks: call it off the main
+/// thread. nil when the folder is in step with the server, else why not (for the player).
+NSString *dm_savespace_sync(void);
+
+/// The app is going to the background: sends a save the host just wrote to the folder (call after
+/// save_sync_flush) and waits for it, then pauses background syncing. 1 = in step, 0 = not.
+int dm_savespace_flush(void);
+
+/// Back in the foreground: background syncing resumes.
+void dm_savespace_resume(void);

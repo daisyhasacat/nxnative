@@ -13,6 +13,8 @@
 #   nx_extract saves the update's there when an update is packed, else the base game's), the bundle ID is org.nxnative.<base game title ID in lowercase> (DM_DISPLAY_NAME / DM_APP_VERSION / DM_BUNDLE_ID override them);
 #   CONTROL=<control.nacp> is the file whose languages the launcher's settings offer (the NSP script's languages_control; default: the packed game's control data as above);
 #   DM_METAL_CAPTURE=1 makes a development build that can write GPU frame captures (MetalCaptureEnabled in Info.plist, for the host's DM_GPU_CAPTURE switch);
+#   SAVESPACE_ROOT=<SaveSpace repository> builds in SaveSpace, a save server of the player's own, as a cloud-saves choice (Sources/CloudSaves.m): its client library is built for iOS with cargo
+#   (rustup's aarch64-apple-ios target) into $W/build/ios/savespace and linked in; without it the app has iCloud Drive folders only;
 #   DM_PYTHON=<path> selects Python for build_ipa.sh and its helper tools (default: python3 on PATH; FONT_PY overrides it for make_shared_fonts.py);
 #   DM_SHOW_FPS=1 turns the frame-rate counter on (DMShowFPS in Info.plist; DM_SHOW_FPS in the app's Documents/env.txt overrides it on the phone);
 #   DM_LANG=<language code> is the game language (DMLanguage in Info.plist, default en-US; DM_LANG in the app's Documents/env.txt overrides it on the phone);
@@ -122,7 +124,17 @@ if [ -n "${PROGRAMS_TSV:-}" ]; then   # each program's modules under its tag (th
   done < <(prog_rows); prog_back
 else J=(); [ -f "$(dirname "$ROMFS")/jit/jit.img" ] && J=(--jit "$(dirname "$ROMFS")/jit/jit.img")
   F=$("${DM_PYTHON:-python3}" tools/gen_embed.py ${J[@]+"${J[@]}"} "$PATCHED" Gen/embed.S $MODS) || die "gen_embed"; fi
-echo "OTHER_LDFLAGS = \$(inherited) \$(DM_FRAMEWORKS) $F" >> Gen/dm.xcconfig
+SS_LD=
+if [ -n "${SAVESPACE_ROOT:-}" ]; then   # SaveSpace's client library (CloudSaves.m includes its header when the header path has it)
+  t "SaveSpace: client library for iOS from $SAVESPACE_ROOT"
+  CARGO=${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}
+  SS_TARGET=$W/build/ios/savespace
+  IPHONEOS_DEPLOYMENT_TARGET=26.0 "$CARGO" build --release --locked -p savespace-ffi --target aarch64-apple-ios \
+    --manifest-path "$SAVESPACE_ROOT/Cargo.toml" --target-dir "$SS_TARGET" || die "SaveSpace: cargo build (rustup target add aarch64-apple-ios)"
+  SS_LD="\"$SS_TARGET/aarch64-apple-ios/release/libsavespace.a\" -framework Security -framework CoreFoundation"
+  echo "USER_HEADER_SEARCH_PATHS = \$(inherited) \"$SAVESPACE_ROOT/crates/savespace-ffi/include\"" >> Gen/dm.xcconfig
+fi
+echo "OTHER_LDFLAGS = \$(inherited) \$(DM_FRAMEWORKS) $F $SS_LD" >> Gen/dm.xcconfig
 # One program's tables into TD: the rewriter's, the shader tables and the launcher's settings
 program_tables() {
 cp "$PATCHED"/*.fixups.tsv "$PATCHED"/*.gates.tsv "$PATCHED"/*.cuts.tsv "$PATCHED"/*.obs.tsv $TD/ || die "copy rewriter tables"

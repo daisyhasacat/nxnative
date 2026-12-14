@@ -703,6 +703,7 @@ static void save_sync_background(void) {
     task = [app beginBackgroundTaskWithName:@"cloud save" expirationHandler:end];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         if (!save_sync_flush(20000)) LOG("front end: the save did not reach the cloud before the app was suspended; it goes after the next save or at the next start");
+        else if (!dm_savespace_flush()) LOG("front end: the save did not reach SaveSpace before the app was suspended; it goes when the app is back");   // CloudSaves.m: the folder's file to the server
         dispatch_async(dispatch_get_main_queue(), end);
     });
 }
@@ -720,7 +721,7 @@ void front_ios_focus_event(int ev) {
             save_sync_background();
             dm_gfx_suspend(1);
             break;
-        case 2: dm_gfx_suspend(0); guest_clock_freeze_for(1, 0); front_ios_audio_session(); g_audio_bg = 0; front_ios_audio_apply(); dm_focus_set(2); break;
+        case 2: dm_savespace_resume(); dm_gfx_suspend(0); guest_clock_freeze_for(1, 0); front_ios_audio_session(); g_audio_bg = 0; front_ios_audio_apply(); dm_focus_set(2); break;
         case 3:   // Becoming active again also ends an interruption whose "ended" never came (not every one sends it), and retries a session that would not activate on the way back
             UIApplication.sharedApplication.idleTimerDisabled = YES;
             if (g_audio_intr) { LOG("audio session: active again with no interruption-ended notice; resuming"); g_audio_intr = 0; g_session_off = 1; }

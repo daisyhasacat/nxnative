@@ -73,7 +73,9 @@ struct SaveSyncReport {
 
     /// `here`: "iPhone" or "Mac"
     func localLabel(here: String) -> String { "This \(here)'s: \(Self.when(localSaved)), \(Self.size(localSize))" }
-    var cloudLabel: String { "The \(cloudDeviceKind)'s in iCloud: \(Self.when(cloudSaved)), \(Self.size(cloudSize))" }
+    var cloudLabel: String { cloudLabel(place: "in iCloud") }
+    /// `place`: where the cloud's save is, "in iCloud" or "on SaveSpace"
+    func cloudLabel(place: String) -> String { "The \(cloudDeviceKind)'s \(place): \(Self.when(cloudSaved)), \(Self.size(cloudSize))" }
     static let chooseTitle = "Which save do you want to play?"
     func chooseMessage(here: String) -> String {
         "Both this \(here)'s save and the one in iCloud changed since they were last the same. The newer one is not always the one with more progress: "
